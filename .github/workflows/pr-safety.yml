@@ -1,0 +1,71 @@
+# Changes to the files where a mistake reaches live systems or leaks data must
+# be ticked off in the PR description as intended. Same idea as the "Risky files
+# acknowledged" check in linnworks-mcp and the Skatewarehouse theme, with a list
+# that fits any repo:
+#
+#   .github/workflows/*, .github/scripts/*   these checks themselves, and deploys
+#   .gitignore                               keeps .env (live credentials) out of git
+#   .claude/settings.json                    what Claude agents may run in this repo
+#   render.yaml, wrangler.toml/.json/.jsonc, vercel.json, netlify.toml, fly.toml,
+#   Dockerfile, Procfile, shopify.app*.toml  what gets deployed, and how
+#   requirements*.txt, package.json, pyproject.toml   what gets installed
+#
+# To fit this repo better, edit the pattern in the step below.
+
+name: PR safety checks
+
+on:
+  pull_request:
+    # "edited" re-runs the check when the PR description's tick box changes.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+concurrency:
+  group: pr-safety-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  risky-files:
+    name: Risky files acknowledged
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Look for changes to deploy, dependency, agent-permission or CI files
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # HEAD is GitHub's test merge of the PR into the base branch; HEAD^1 is the base.
+          risky=$(git diff --name-only HEAD^1 HEAD \
+            | grep -E '^(\.github/(workflows|scripts)/.+|\.gitignore|\.claude/settings\.json|(.*/)?(render\.yaml|wrangler\.(toml|jsonc?)|vercel\.json|netlify\.toml|fly\.toml|Dockerfile|Procfile|shopify\.app[^/]*\.toml|requirements[^/]*\.txt|package\.json|pyproject\.toml))$' || true)
+
+          if [ -z "$risky" ]; then
+            echo "✅ No changes to deploy, dependency, agent-permission or CI files." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo "## Risky files changed"
+            echo
+            echo "This PR changes files where a mistake reaches live systems, what gets"
+            echo "installed, or these checks:"
+            echo
+            echo "$risky" | sed 's/^/- `/; s/$/`/'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Risky files changed:"; echo "$risky"
+
+          if printf '%s' "$PR_BODY" | grep -qiE '^\s*[-*]\s*\[[xX]\]\s*I meant to change the risky files'; then
+            echo "✅ Ticked off in the PR description as intended." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          msg="Tick 'I meant to change the risky files' in the PR description and say why, or restore these files."
+          echo "❌ $msg" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$msg"
+          exit 1
